@@ -57,6 +57,35 @@ struct PortalLayoutTests
         #expect(Picture == CGRect(x: 800, y: 400, width: 400, height: 200))
     }
 
+    @Test func LiveSizeEnlargesTopLeftFromTheTopLeftCorner()
+    {
+        // 800 × 400 pixels on a 2× screen is 400 × 200 points; at 4x, 1600 × 800, still hanging from the top left (y = 1000).
+        let Picture = PortalLayout.MediaRect(ContentSize: CGSize(width: 800, height: 400), Canvas: Main, Sizing: .TopLeft, Scale: 2,
+                                             Magnification: 4)
+        #expect(Picture == CGRect(x: 0, y: 200, width: 1600, height: 800))
+    }
+
+    @Test func LiveSizeEnlargesCenterFromTheMiddle()
+    {
+        let Picture = PortalLayout.MediaRect(ContentSize: CGSize(width: 800, height: 400), Canvas: Main, Sizing: .Center, Scale: 2,
+                                             Magnification: 2)
+        #expect(Picture == CGRect(x: 600, y: 300, width: 800, height: 400))
+    }
+
+    @Test func LiveSizeEnlargesFitBeyondTheCanvas()
+    {
+        // Fit makes 4000 × 1000 into 2000 × 500; 8x makes that 16000 × 4000, centered on the canvas's middle (1000, 500).
+        let Picture = PortalLayout.MediaRect(ContentSize: CGSize(width: 4000, height: 1000), Canvas: Main, Sizing: .Fit, Scale: 2,
+                                             Magnification: 8)
+        #expect(Picture == CGRect(x: -7000, y: -1500, width: 16000, height: 4000))
+    }
+
+    @Test func LiveSizesAreOneTwoFourAndEightTimes()
+    {
+        #expect(LiveSizes.allCases.map(\.Factor) == [1, 2, 4, 8])
+        #expect(LiveSizes.allCases.map(\.Title) == ["1x", "2x", "4x", "8x"])
+    }
+
     @Test func AnUnknownPictureSizeCoversTheCanvas()
     {
         #expect(PortalLayout.MediaRect(ContentSize: .zero, Canvas: Main, Sizing: .Fit, Scale: 2) == Main)

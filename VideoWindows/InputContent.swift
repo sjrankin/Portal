@@ -15,10 +15,10 @@ enum InputContent
     case None
     /// A still image, already decoded. Every portal shows the same image.
     case Still(CGImage)
-    /// A movie from a file, looping. Every portal shows the same player, so they stay in step.
-    case Movie(AVQueuePlayer)
-    /// Live video from the Mac's camera. Every portal shows the same capture session.
-    case Camera(AVCaptureSession)
+    /// A movie from a file, played once or over and over. Every portal shows the same player, so they stay in step.
+    case Movie(AVPlayer)
+    /// Live video from the Mac's camera, captured inside the app. Every portal shows the same frames.
+    case Camera(CameraFeed)
 
     /// Which kind of input this is, or `nil` for none.
     var Source: InputSources?
@@ -36,7 +36,7 @@ enum InputContent
         }
     }
 
-    /// True if this is the very same input as another (the same image, player or session), not just the same kind.
+    /// True if this is the very same input as another (the same image, player or camera feed), not just the same kind.
     func IsSame(as Other: InputContent) -> Bool
     {
         switch (self, Other)

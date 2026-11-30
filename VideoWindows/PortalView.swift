@@ -27,7 +27,7 @@ struct PortalView: View {
         // behind every window; this portal shows only the part under it. The surface does the positioning itself, in AppKit, so
         // the picture keeps up as the window moves.
         PortalSurface(Content: Media.Content, ContentSize: Media.ContentSize, Behavior: Portal.Behavior,
-                      Sizing: Portal.ImageSizing)
+                      Sizing: Portal.ImageSizing, Magnification: LiveMagnification)
             // The portal's number shows until something is chosen.
             .overlay {
                 if Media.Content.Source == nil {
@@ -51,6 +51,11 @@ struct PortalView: View {
                     dismiss()
                 }
             }
+    }
+
+    /// Live Size enlarges video (the camera or a movie), not still images.
+    private var LiveMagnification: CGFloat {
+        Portal.Magnification(For: Media.Content.Source)
     }
 }
 

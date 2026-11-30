@@ -62,6 +62,17 @@ final class PortalSurfaceView: NSView
             }
         }
     }
+    /// How many times larger than `Sizing` alone to draw the picture (Live Size, for video).
+    var Magnification: CGFloat = 1
+    {
+        didSet
+        {
+            if Magnification != oldValue
+            {
+                Reposition()
+            }
+        }
+    }
     /// Called with this view's area on screen (AppKit global coordinates) whenever it changes.
     var OnAreaChange: ((CGRect) -> Void)?
 
@@ -71,18 +82,12 @@ final class PortalSurfaceView: NSView
     private var Observers: [NSObjectProtocol] = []
     /// The last area reported to `OnAreaChange`.
     private var LastArea: CGRect?
-    /// The area the picture was last positioned for.
-    private var PositionedArea: CGRect?
-    /// Checks the window's position on every screen refresh. During a drag the window server moves the window every frame, but
-    /// AppKit's move notifications arrive only a few times a second, so the picture would otherwise ride along with the window
-    /// and then jump back.
-    private var FrameTicker: CADisplayLink?
-    /// True if a mouse button was down at the last screen refresh.
-    private var WasPressed = false
     /// Watches this app's mouse events for drags of the window's title bar.
     private var DragMonitor: Any?
     /// The title bar drag under way, if any.
     private var Drag: TitleBarDrag?
+    /// The camera feed this portal is drawing frames from, if any.
+    private var WatchedFeed: CameraFeed?
 
     override init(frame: NSRect)
     {
@@ -102,10 +107,6 @@ final class PortalSurfaceView: NSView
         Observers.forEach(NotificationCenter.default.removeObserver)
         Observers = []
         LastArea = nil
-        PositionedArea = nil
-        // The display link holds on to this view, so it is stopped whenever the view leaves its window.
-        FrameTicker?.invalidate()
-        FrameTicker = nil
         if let DragMonitor
         {
             NSEvent.removeMonitor(DragMonitor)
@@ -129,9 +130,6 @@ final class PortalSurfaceView: NSView
             }
             return Event
         }
-        let Ticker = displayLink(target: self, selector: #selector(RefreshTick))
-        Ticker.add(to: .main, forMode: .common)
-        FrameTicker = Ticker
         // Observers with no queue run right away, on the thread that posts (the main thread for these), so the picture moves in
         // the same pass as the window.
         let WindowNotifications: [Notification.Name] =
@@ -171,21 +169,6 @@ final class PortalSurfaceView: NSView
         Reposition()
     }
 
-    /// Runs on every screen refresh: moves the picture if the window has moved since the last one.
-    ///
-    /// Asking the window server where the window is costs about 0.15 ms, so it's only done while a mouse button is down (a
-    /// window can only be dragged or resized then) and once more after it's released. Other moves, made by the app or another
-    /// app, arrive as move notifications.
-    @objc private func RefreshTick(_ Link: CADisplayLink)
-    {
-        let Pressed = NSEvent.pressedMouseButtons != 0
-        if Pressed || WasPressed
-        {
-            Reposition(OnlyIfMoved: true)
-        }
-        WasPressed = Pressed
-    }
-
     /// Starts, follows or ends a drag of this view's window by its title bar.
     private func TrackTitleBarDrag(_ Event: NSEvent)
     {
@@ -223,6 +206,8 @@ final class PortalSurfaceView: NSView
     private func ReplacePictureLayer()
     {
         PictureLayer?.removeFromSuperlayer()
+        WatchedFeed?.Unwatch(self)
+        WatchedFeed = nil
         switch Content
         {
             case .None:
@@ -236,9 +221,25 @@ final class PortalSurfaceView: NSView
                 let Movie = AVPlayerLayer(player: Player)
                 Movie.videoGravity = .resize
                 PictureLayer = Movie
-            case .Camera(let Session):
-                let Camera = AVCaptureVideoPreviewLayer(session: Session)
+            case .Camera(let Feed):
+                // Each frame the app captures is drawn here as it arrives.
+                let Camera = AVSampleBufferDisplayLayer()
                 Camera.videoGravity = .resize
+                Feed.Watch(self)
+                {
+                    [weak Camera] Frame in
+                    guard let Renderer = Camera?.sampleBufferRenderer else
+                    {
+                        return
+                    }
+                    // A renderer that has failed (after the Mac sleeps, say) draws nothing more until it's flushed.
+                    if Renderer.status == .failed
+                    {
+                        Renderer.flush()
+                    }
+                    Renderer.enqueue(Frame)
+                }
+                WatchedFeed = Feed
                 PictureLayer = Camera
         }
         if let PictureLayer
@@ -252,43 +253,22 @@ final class PortalSurfaceView: NSView
 
     /// This view's area on screen, in AppKit's global coordinates.
     ///
-    /// While a window is being dragged, the window server moves it every frame but AppKit's own idea of where the window is
-    /// (`window.frame`) only catches up a few times a second. So the window's position comes from the window server; only the
-    /// view's place inside the window, which a drag doesn't change, comes from AppKit.
+    /// AppKit's window frame is always current here: the app moves the window itself when its title bar is dragged, resizes it
+    /// itself, and hears about every other move (from another app, say) in a move notification after AppKit has updated the frame.
+    /// The window server's own idea of the frame can lag behind it after such a move.
     private func ScreenArea(In Window: NSWindow) -> CGRect
     {
-        let InWindow = convert(bounds, to: nil)
-        // While the app is moving or resizing the window itself, AppKit's frame is the newest one.
-        if Drag != nil || inLiveResize
-        {
-            return Window.convertToScreen(InWindow)
-        }
-        guard let Info = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(Window.windowNumber)) as? [[CFString: Any]],
-              let BoundsInfo = Info.first?[kCGWindowBounds],
-              let ServerBounds = CGRect(dictionaryRepresentation: BoundsInfo as! CFDictionary),
-              let MainScreenHeight = NSScreen.screens.first?.frame.height else
-        {
-            return Window.convertToScreen(InWindow)
-        }
-        // The window server measures from the top left of the main screen, y down; AppKit from the bottom left, y up.
-        let Frame = ScreenCoordinates.Flipped(ServerBounds, MainScreenHeight: MainScreenHeight)
-        return InWindow.offsetBy(dx: Frame.minX, dy: Frame.minY)
+        Window.convertToScreen(convert(bounds, to: nil))
     }
 
     /// Moves the picture so the part under this view lines up with the screen.
-    /// - Parameter OnlyIfMoved: `true` to do nothing if the view is where it was last time (for the per-refresh check).
-    private func Reposition(OnlyIfMoved: Bool = false)
+    private func Reposition()
     {
         guard let window else
         {
             return
         }
         let Area = ScreenArea(In: window)
-        if OnlyIfMoved, Area == PositionedArea
-        {
-            return
-        }
-        PositionedArea = Area
         if Area != LastArea
         {
             LastArea = Area
@@ -302,7 +282,8 @@ final class PortalSurfaceView: NSView
         let Canvas = PortalLayout.Canvas(For: Behavior, ClientArea: Area, Screens: Screens.map(\.frame))
         // Actual size uses the canvas screen's pixel density; a canvas spanning several screens uses the main screen's.
         let Scale = (Screens.first { $0.frame == Canvas } ?? Screens.first)?.backingScaleFactor ?? 1
-        let Picture = PortalLayout.MediaRect(ContentSize: ContentSize, Canvas: Canvas, Sizing: Sizing, Scale: Scale)
+        let Picture = PortalLayout.MediaRect(ContentSize: ContentSize, Canvas: Canvas, Sizing: Sizing, Scale: Scale,
+                                             Magnification: Magnification)
         // No implicit animation: the picture must jump straight to its new place, not slide there.
         CATransaction.begin()
         CATransaction.setDisableActions(true)

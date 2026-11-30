@@ -11,7 +11,7 @@ import CoreMedia
 import ImageIO
 import Observation
 
-/// The picture the portals show: a still image, a looping movie, or live video from the camera. Only one at a time; starting one
+/// The picture the portals show: a still image, a movie (played once or over and over), or live video from the camera. Only one at a time; starting one
 /// stops the last.
 @MainActor
 @Observable
@@ -22,8 +22,22 @@ final class InputMedia
     /// The picture's size in pixels, used to lay it out over the screens. Zero until it is known (a movie's size takes a moment
     /// to read).
     private(set) var ContentSize: CGSize = .zero
-    /// Keeps the movie looping; the player stops looping if this is released.
-    @ObservationIgnored private var Looper: AVPlayerLooper?
+    /// True to play movies over and over (Input > Repeat Movie); false to play them once and stop on the last frame. Can be
+    /// changed while a movie plays: turning it on after a movie has finished starts it again.
+    var RepeatsMovie = true
+    {
+        didSet
+        {
+            if RepeatsMovie, MovieFinished
+            {
+                RestartMovie()
+            }
+        }
+    }
+    /// True once a movie that doesn't repeat has played to its end.
+    private(set) var MovieFinished = false
+    /// Watches for the movie reaching its end.
+    @ObservationIgnored private var MovieEndObserver: NSObjectProtocol?
 
     /// The test image built into the app, shown at launch until another input is chosen.
     static let TestImage = Bundle.main.url(forResource: "PortalTestImageCompressed", withExtension: "jpg")
@@ -76,13 +90,24 @@ final class InputMedia
         return CGImageSourceCreateThumbnailAtIndex(Source, 0, Options as CFDictionary)
     }
 
-    /// Plays a movie over and over.
+    /// Plays a movie, over and over if `RepeatsMovie` is on, otherwise once.
     /// - Parameter File: The movie file (.mp4, .mov, .m4v, or any other format AVFoundation plays).
     func PlayMovie(_ File: URL)
     {
         Stop()
-        let Player = AVQueuePlayer()
-        Looper = AVPlayerLooper(player: Player, templateItem: AVPlayerItem(url: File))
+        let Item = AVPlayerItem(url: File)
+        let Player = AVPlayer(playerItem: Item)
+        // At the end the player stops on the last frame; MovieEnded then starts it again if the movie repeats.
+        Player.actionAtItemEnd = .pause
+        MovieEndObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: Item,
+                                                                  queue: .main)
+        {
+            [weak self] _ in
+            MainActor.assumeIsolated
+            {
+                self?.MovieEnded()
+            }
+        }
         Player.play()
         Content = .Movie(Player)
         Task
@@ -94,6 +119,31 @@ final class InputMedia
                 ContentSize = Size
             }
         }
+    }
+
+    /// Called when the movie reaches its end: starts it again if it repeats, otherwise leaves it stopped on its last frame.
+    func MovieEnded()
+    {
+        if RepeatsMovie
+        {
+            RestartMovie()
+        }
+        else
+        {
+            MovieFinished = true
+        }
+    }
+
+    /// Plays the movie again from the start.
+    private func RestartMovie()
+    {
+        guard case .Movie(let Player) = Content else
+        {
+            return
+        }
+        MovieFinished = false
+        Player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        Player.play()
     }
 
     /// A movie's picture size in pixels, as shown (allowing for rotation), or zero if it can't be read.
@@ -129,24 +179,11 @@ final class InputMedia
         {
             throw InputMediaError.NoCamera
         }
-        guard let CameraInput = try? AVCaptureDeviceInput(device: Camera) else
-        {
-            throw InputMediaError.CameraUnusable
-        }
-        let Session = AVCaptureSession()
-        Session.beginConfiguration()
-        guard Session.canAddInput(CameraInput) else
-        {
-            Session.commitConfiguration()
-            throw InputMediaError.CameraUnusable
-        }
-        Session.addInput(CameraInput)
-        Session.commitConfiguration()
+        let Feed = try CameraFeed(Camera: Camera)
         Stop()
-        await InputMedia.Run(Session, true)
-        Content = .Camera(Session)
-        let Dimensions = CMVideoFormatDescriptionGetDimensions(Camera.activeFormat.formatDescription)
-        ContentSize = CGSize(width: Int(Dimensions.width), height: Int(Dimensions.height))
+        await Feed.Start()
+        Content = .Camera(Feed)
+        ContentSize = Feed.FrameSize
     }
 
     /// Stops whatever is showing; the portals go blank.
@@ -156,38 +193,21 @@ final class InputMedia
         {
             case .Movie(let Player):
                 Player.pause()
-                Looper?.disableLooping()
-                Looper = nil
-            case .Camera(let Session):
+                if let MovieEndObserver
+                {
+                    NotificationCenter.default.removeObserver(MovieEndObserver)
+                }
+                MovieEndObserver = nil
+                MovieFinished = false
+            case .Camera(let Feed):
                 Task
                 {
-                    await InputMedia.Run(Session, false)
+                    await Feed.Stop()
                 }
             case .Still, .None:
                 break
         }
         Content = .None
         ContentSize = .zero
-    }
-
-    /// Starts or stops a capture session away from the main thread: both calls block until the camera has started or stopped.
-    /// - Parameters:
-    ///   - Session: The session.
-    ///   - Running: `true` to start it, `false` to stop it.
-    nonisolated private static func Run(_ Session: AVCaptureSession, _ Running: Bool) async
-    {
-        // AVCaptureSession may be started and stopped from any thread; it just isn't marked Sendable.
-        nonisolated(unsafe) let Session = Session
-        await Task.detached
-        {
-            if Running
-            {
-                Session.startRunning()
-            }
-            else
-            {
-                Session.stopRunning()
-            }
-        }.value
     }
 }

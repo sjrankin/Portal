@@ -54,25 +54,33 @@ nonisolated enum PortalLayout
     ///   - Sizing: `.TopLeft` and `.Center` show it at actual size (one picture pixel to one screen pixel) in the canvas's top left
     ///     corner or middle; `.Fit` scales it to fit the canvas, keeping its proportions, and centers it.
     ///   - Scale: Screen pixels per point (the screen's backing scale factor), used for actual size.
+    ///   - Magnification: How many times larger to draw the picture than `Sizing` alone gives (Live Size, for video).
+    ///     `.TopLeft` grows from the top left corner; `.Center` and `.Fit` grow from the middle.
     /// - Returns: The picture's rectangle; the whole canvas if the picture's size isn't known yet.
-    static func MediaRect(ContentSize: CGSize, Canvas: CGRect, Sizing: ImageSizings, Scale: CGFloat) -> CGRect
+    static func MediaRect(ContentSize: CGSize, Canvas: CGRect, Sizing: ImageSizings, Scale: CGFloat,
+                          Magnification: CGFloat = 1) -> CGRect
     {
-        guard ContentSize.width > 0, ContentSize.height > 0, Scale > 0 else
+        guard ContentSize.width > 0, ContentSize.height > 0, Scale > 0, Magnification > 0 else
         {
             return Canvas
         }
+        // Points per picture pixel.
+        let Factor: CGFloat
+        switch Sizing
+        {
+            case .TopLeft, .Center:
+                Factor = Magnification / Scale
+            case .Fit:
+                Factor = Magnification * min(Canvas.width / ContentSize.width, Canvas.height / ContentSize.height)
+        }
+        let Size = CGSize(width: ContentSize.width * Factor, height: ContentSize.height * Factor)
         switch Sizing
         {
             case .TopLeft:
-                let Size = CGSize(width: ContentSize.width / Scale, height: ContentSize.height / Scale)
                 // AppKit's y goes up, so the top of the canvas is its maxY.
                 return CGRect(x: Canvas.minX, y: Canvas.maxY - Size.height, width: Size.width, height: Size.height)
-            case .Center:
-                let Size = CGSize(width: ContentSize.width / Scale, height: ContentSize.height / Scale)
+            case .Center, .Fit:
                 return Centered(Size, In: Canvas)
-            case .Fit:
-                let Factor = min(Canvas.width / ContentSize.width, Canvas.height / ContentSize.height)
-                return Centered(CGSize(width: ContentSize.width * Factor, height: ContentSize.height * Factor), In: Canvas)
         }
     }
 

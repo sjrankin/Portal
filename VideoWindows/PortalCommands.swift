@@ -15,7 +15,7 @@ struct PortalCommands: Commands
 {
     @Bindable var Portal: PortalSettings
     /// The picture the portals show, chosen in the Input menu.
-    let Media: InputMedia
+    @Bindable var Media: InputMedia
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -70,6 +70,23 @@ struct PortalCommands: Commands
             Toggle("Image…", isOn: Choosing(.Image, With: ChooseImage))
             Toggle("Live Video", isOn: Choosing(.LiveVideo, With: StartCamera))
             Toggle("Movie…", isOn: Choosing(.Movie, With: ChooseMovie))
+            // Checked while movies play over and over; unchecked, a movie plays once and stops on its last frame.
+            Toggle("Repeat Movie", isOn: $Media.RepeatsMovie)
+            // How much to enlarge video (the camera or a movie), checked at the current size. Still images aren't enlarged.
+            Menu("Live Size")
+            {
+                Picker("Live Size", selection: $Portal.LiveSize)
+                {
+                    ForEach(LiveSizes.allCases, id: \.self)
+                    {
+                        Size in
+                        Text(Size.Title)
+                            .tag(Size)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
             Divider()
 
             Picker("Image Sizing", selection: $Portal.ImageSizing)
@@ -124,7 +141,7 @@ struct PortalCommands: Commands
         }
     }
 
-    /// Asks for a movie file and plays it on a loop.
+    /// Asks for a movie file and plays it, over and over if Repeat Movie is checked.
     func ChooseMovie()
     {
         guard let File = FileChooser.Choose(Title: "Choose a Movie", Types: [.movie]) else

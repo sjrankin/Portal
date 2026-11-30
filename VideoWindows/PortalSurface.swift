@@ -15,6 +15,8 @@ struct PortalSurface: NSViewRepresentable
     let ContentSize: CGSize
     let Behavior: PortalBehaviors
     let Sizing: ImageSizings
+    /// How many times larger than `Sizing` alone to draw the picture.
+    var Magnification: CGFloat = 1
     /// Called with the portal's area on screen (AppKit global coordinates) whenever it changes.
     var OnAreaChange: ((CGRect) -> Void)? = nil
 
@@ -30,6 +32,7 @@ struct PortalSurface: NSViewRepresentable
         nsView.OnAreaChange = OnAreaChange
         nsView.Behavior = Behavior
         nsView.Sizing = Sizing
+        nsView.Magnification = Magnification
         nsView.ContentSize = ContentSize
         nsView.Content = Content
     }
